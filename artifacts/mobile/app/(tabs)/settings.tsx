@@ -74,11 +74,37 @@ export default function SettingsScreen() {
     }
     setConnecting(true);
     try {
-      const ok = await connectSync(code);
-      if (ok) {
+      const result = await connectSync(code);
+      if (result === "ok") {
         setCodeInput("");
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         Alert.alert("연결 완료", "동기화가 시작되었습니다. 이제 모든 기기에서 데이터가 자동으로 동기화됩니다.");
+      } else if (result === "empty_cloud") {
+        Alert.alert(
+          "클라우드 데이터 없음",
+          "이 코드에는 저장된 거래 기록이 없습니다.\n현재 기기의 데이터를 이 코드에 업로드하여 연결하시겠습니까?",
+          [
+            { text: "취소", style: "cancel" },
+            {
+              text: "업로드 후 연결",
+              onPress: async () => {
+                setConnecting(true);
+                try {
+                  const forceResult = await connectSync(code, true);
+                  if (forceResult === "ok") {
+                    setCodeInput("");
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    Alert.alert("연결 완료", "현재 데이터가 업로드되고 동기화가 시작되었습니다.");
+                  } else {
+                    Alert.alert("오류", "연결에 실패했습니다. 잠시 후 다시 시도해주세요.");
+                  }
+                } finally {
+                  setConnecting(false);
+                }
+              },
+            },
+          ]
+        );
       } else {
         Alert.alert("오류", "코드를 찾을 수 없습니다. 코드를 다시 확인해주세요.");
       }

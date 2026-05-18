@@ -85,6 +85,7 @@ function generateId(): string {
 const TRADES_KEY = "@trading_journal_trades";
 const ACCOUNTS_KEY = "@trading_journal_accounts";
 const SYNC_CODE_KEY = "@sync_code";
+const LAST_PUSHED_AT_KEY = "@last_pushed_at";
 
 function getApiBase(): string {
   // Explicit API URL takes priority (for native apps)
@@ -106,16 +107,23 @@ async function cloudFetch(code: string) {
   try {
     const res = await fetch(`${getApiBase()}/api/sync/${code}`);
     if (!res.ok) return null;
-    return res.json() as Promise<{ trades: Trade[]; accounts: Account[] }>;
+    return res.json() as Promise<{ trades: Trade[]; accounts: Account[]; updatedAt: string }>;
   } catch { return null; }
 }
 
-async function cloudPush(code: string, trades: Trade[], accounts: Account[]) {
-  await fetch(`${getApiBase()}/api/sync/${code}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trades, accounts }),
-  });
+async function cloudPush(code: string, trades: Trade[], accounts: Account[]): Promise<boolean> {
+  try {
+    const res = await fetch(`${getApiBase()}/api/sync/${code}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trades, accounts }),
+    });
+    if (res.ok) {
+      await AsyncStorage.setItem(LAST_PUSHED_AT_KEY, Date.now().toString());
+      return true;
+    }
+    return false;
+  } catch { return false; }
 }
 
 async function cloudCreate(trades: Trade[], accounts: Account[]): Promise<string> {
@@ -139,7 +147,7 @@ interface TradesContextValue {
   loading: boolean;
   syncCode: string | null;
   syncStatus: "idle" | "syncing" | "error" | "ok";
-  connectSync: (code: string) => Promise<boolean>;
+  connectSync: (code: string, forceOverwrite?: boolean) => Promise<"ok" | "error" | "empty_cloud">;
   disconnectSync: () => Promise<void>;
   createSync: () => Promise<string>;
   addTrade: (ticker: string, name: string, date: string, accountId: string) => Trade;
@@ -187,13 +195,21 @@ export function TradesProvider({ children }: { children: React.ReactNode }) {
   const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "error" | "ok">("idle");
   const syncCodeRef = useRef<string | null>(null);
   const pushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isDirtyRef = useRef(false);
+  const latestTradesRef = useRef<Trade[]>([]);
+  const latestAccountsRef = useRef<Account[]>(DEFAULT_ACCOUNTS);
+
+  useEffect(() => { latestTradesRef.current = trades; }, [trades]);
+  useEffect(() => { latestAccountsRef.current = accounts; }, [accounts]);
 
   useEffect(() => {
     Promise.all([
       AsyncStorage.getItem(TRADES_KEY),
       AsyncStorage.getItem(ACCOUNTS_KEY),
       AsyncStorage.getItem(SYNC_CODE_KEY),
-    ]).then(async ([rawTrades, rawAccounts, storedCode]) => {
+      AsyncStorage.getItem(LAST_PUSHED_AT_KEY),
+    ]).then(async ([rawTrades, rawAccounts, storedCode, storedLastPushedAt]) => {
       let localTrades: Trade[] = [];
       let localAccounts: Account[] = DEFAULT_ACCOUNTS;
       if (rawAccounts) {
@@ -208,12 +224,21 @@ export function TradesProvider({ children }: { children: React.ReactNode }) {
         setSyncStatus("syncing");
         const data = await cloudFetch(storedCode);
         if (data) {
-          const ct = normalizeTrades(data.trades ?? []);
-          const ca: Account[] = (data.accounts ?? []).length > 0 ? data.accounts : localAccounts;
-          setTrades(ct);
-          setAccounts(ca);
-          await AsyncStorage.setItem(TRADES_KEY, JSON.stringify(ct));
-          await AsyncStorage.setItem(ACCOUNTS_KEY, JSON.stringify(ca));
+          const cloudUpdatedAt = data.updatedAt ? new Date(data.updatedAt).getTime() : 0;
+          const localPushedAt = storedLastPushedAt ? parseInt(storedLastPushedAt, 10) : 0;
+          // 로컬이 더 최신이면 (오프라인 작업) → 로컬을 클라우드에 push
+          if (localPushedAt > cloudUpdatedAt && localTrades.length > 0) {
+            await cloudPush(storedCode, localTrades, localAccounts);
+            setTrades(localTrades);
+            setAccounts(localAccounts);
+          } else {
+            const ct = normalizeTrades(data.trades ?? []);
+            const ca: Account[] = (data.accounts ?? []).length > 0 ? data.accounts : localAccounts;
+            setTrades(ct);
+            setAccounts(ca);
+            await AsyncStorage.setItem(TRADES_KEY, JSON.stringify(ct));
+            await AsyncStorage.setItem(ACCOUNTS_KEY, JSON.stringify(ca));
+          }
           setSyncStatus("ok");
         } else {
           setTrades(localTrades);
@@ -231,27 +256,66 @@ export function TradesProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!syncCode || loading) return;
     if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    isDirtyRef.current = true;
     pushTimerRef.current = setTimeout(async () => {
       if (!syncCodeRef.current) return;
       setSyncStatus("syncing");
-      try {
-        await cloudPush(syncCodeRef.current, trades, accounts);
+      const ok = await cloudPush(syncCodeRef.current, latestTradesRef.current, latestAccountsRef.current);
+      if (ok) {
+        isDirtyRef.current = false;
         setSyncStatus("ok");
-      } catch {
+      } else {
         setSyncStatus("error");
+        // 재시도: 10초 후 1회, 실패 시 30초 후 다시 시도
+        const scheduleRetry = (delayMs: number) => {
+          retryTimerRef.current = setTimeout(async () => {
+            if (!isDirtyRef.current || !syncCodeRef.current) return;
+            setSyncStatus("syncing");
+            const retryOk = await cloudPush(syncCodeRef.current, latestTradesRef.current, latestAccountsRef.current);
+            if (retryOk) {
+              isDirtyRef.current = false;
+              setSyncStatus("ok");
+            } else {
+              setSyncStatus("error");
+              if (delayMs < 60_000) scheduleRetry(30_000);
+            }
+          }, delayMs);
+        };
+        scheduleRetry(10_000);
       }
     }, 1500);
-    return () => { if (pushTimerRef.current) clearTimeout(pushTimerRef.current); };
+    return () => {
+      if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
   }, [trades, accounts, syncCode, loading]);
 
-  const connectSync = useCallback(async (code: string): Promise<boolean> => {
+  const connectSync = useCallback(async (code: string, forceOverwrite = false): Promise<"ok" | "error" | "empty_cloud"> => {
     const upper = code.trim().toUpperCase();
     setSyncStatus("syncing");
     try {
       const data = await cloudFetch(upper);
-      if (!data) { setSyncStatus("error"); return false; }
+      if (!data) { setSyncStatus("error"); return "error"; }
       const ct = normalizeTrades(data.trades ?? []);
       const ca: Account[] = (data.accounts ?? []).length > 0 ? data.accounts : DEFAULT_ACCOUNTS;
+
+      // 클라우드가 비어있고 로컬에 데이터가 있으면 덮어쓰기 전에 경고
+      if (!forceOverwrite && ct.length === 0 && latestTradesRef.current.length > 0) {
+        setSyncStatus("idle");
+        return "empty_cloud";
+      }
+
+      if (forceOverwrite && ct.length === 0) {
+        // 로컬 데이터를 이 코드에 업로드
+        await AsyncStorage.setItem(SYNC_CODE_KEY, upper);
+        syncCodeRef.current = upper;
+        setSyncCode(upper);
+        await cloudPush(upper, latestTradesRef.current, latestAccountsRef.current);
+        setSyncStatus("ok");
+        return "ok";
+      }
+
       setTrades(ct);
       setAccounts(ca);
       await AsyncStorage.setItem(TRADES_KEY, JSON.stringify(ct));
@@ -260,8 +324,8 @@ export function TradesProvider({ children }: { children: React.ReactNode }) {
       syncCodeRef.current = upper;
       setSyncCode(upper);
       setSyncStatus("ok");
-      return true;
-    } catch { setSyncStatus("error"); return false; }
+      return "ok";
+    } catch { setSyncStatus("error"); return "error"; }
   }, []);
 
   const disconnectSync = useCallback(async () => {
