@@ -8,6 +8,8 @@ import { Trade, calcTradeResult, useTrades } from "@/context/TradesContext";
 import { useColors } from "@/hooks/useColors";
 import { formatKRW, formatKRWSign, formatPct, tickerColor } from "@/utils/format";
 
+const ACCOUNT_COLORS = ["#00D26A", "#6699FF", "#FF9500", "#AF52DE"];
+
 const DAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
 function getDaysInMonth(year: number, month: number) {
@@ -24,18 +26,24 @@ export default function CalendarScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { trades } = useTrades();
+  const { trades, accounts } = useTrades();
 
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [accountFilter, setAccountFilter] = useState<string | null>(null);
+
+  const filteredTrades = useMemo(
+    () => accountFilter ? trades.filter((t) => t.accountId === accountFilter) : trades,
+    [trades, accountFilter]
+  );
 
   const { buyMap, exitMap } = useMemo(() => {
     const buyMap: Record<string, Trade[]> = {};
     const exitMap: Record<string, { pnl: number; exits: { trade: Trade; price: number; qty: number }[] }> = {};
 
-    for (const t of trades) {
+    for (const t of filteredTrades) {
       if (t.date) {
         if (!buyMap[t.date]) buyMap[t.date] = [];
         buyMap[t.date].push(t);
@@ -51,7 +59,7 @@ export default function CalendarScreen() {
       }
     }
     return { buyMap, exitMap };
-  }, [trades]);
+  }, [filteredTrades]);
 
   const monthStats = useMemo(() => {
     const prefix = `${year}-${String(month + 1).padStart(2, "0")}`;
@@ -118,6 +126,29 @@ export default function CalendarScreen() {
           <Feather name="chevron-right" size={22} color={colors.text} />
         </Pressable>
       </View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
+        <Pressable
+          onPress={() => setAccountFilter(null)}
+          style={[styles.chip, { backgroundColor: accountFilter === null ? colors.primary : colors.card, borderColor: accountFilter === null ? colors.primary : colors.border }]}
+        >
+          <Text style={[styles.chipText, { color: accountFilter === null ? colors.primaryForeground : colors.mutedForeground }]}>전체 계좌</Text>
+        </Pressable>
+        {accounts.map((acc, idx) => {
+          const acColor = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
+          const isActive = accountFilter === acc.id;
+          return (
+            <Pressable
+              key={acc.id}
+              onPress={() => setAccountFilter(isActive ? null : acc.id)}
+              style={[styles.chip, { backgroundColor: isActive ? acColor + "22" : colors.card, borderColor: isActive ? acColor : colors.border }]}
+            >
+              <View style={[styles.chipDot, { backgroundColor: acColor }]} />
+              <Text style={[styles.chipText, { color: isActive ? acColor : colors.mutedForeground }]}>{acc.name}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       <View style={[styles.calCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
         <View style={styles.dayLabelRow}>
@@ -280,6 +311,10 @@ const styles = StyleSheet.create({
   dot: { width: 5, height: 5, borderRadius: 3 },
   dotPlaceholder: { width: 5, height: 5 },
   cellPnL: { fontSize: 8, fontWeight: "600" as const, letterSpacing: -0.2 },
+  chipRow: { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingVertical: 2 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 7 },
+  chipDot: { width: 6, height: 6, borderRadius: 3 },
+  chipText: { fontSize: 12, fontWeight: "600" as const },
   selectedSection: { paddingHorizontal: 20, gap: 10 },
   selectedTitle: { fontSize: 17, fontWeight: "700" as const },
   noTrades: { fontSize: 14, paddingVertical: 4 },
