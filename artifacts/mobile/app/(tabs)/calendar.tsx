@@ -1,0 +1,300 @@
+import { Feather } from "@expo/vector-icons";
+import { useRouter } from "expo-router";
+import { useMemo, useState } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { Trade, calcTradeResult, useTrades } from "@/context/TradesContext";
+import { useColors } from "@/hooks/useColors";
+import { formatKRW, formatKRWSign, formatPct, tickerColor } from "@/utils/format";
+
+const DAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+
+function getDaysInMonth(year: number, month: number) {
+  return new Date(year, month + 1, 0).getDate();
+}
+function getFirstDayOfWeek(year: number, month: number) {
+  return new Date(year, month, 1).getDay();
+}
+function toDateStr(year: number, month: number, day: number) {
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export default function CalendarScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const router = useRouter();
+  const { trades } = useTrades();
+
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+
+  const { buyMap, exitMap } = useMemo(() => {
+    const buyMap: Record<string, Trade[]> = {};
+    const exitMap: Record<string, { pnl: number; exits: { trade: Trade; price: number; qty: number }[] }> = {};
+
+    for (const t of trades) {
+      if (t.date) {
+        if (!buyMap[t.date]) buyMap[t.date] = [];
+        buyMap[t.date].push(t);
+      }
+      const result = calcTradeResult(t);
+      for (const ex of t.exits) {
+        const d = ex.date;
+        if (!d) continue;
+        if (!exitMap[d]) exitMap[d] = { pnl: 0, exits: [] };
+        const exitPnL = (ex.price - result.avgBuy) * ex.quantity;
+        exitMap[d].pnl += exitPnL;
+        exitMap[d].exits.push({ trade: t, price: ex.price, qty: ex.quantity });
+      }
+    }
+    return { buyMap, exitMap };
+  }, [trades]);
+
+  const monthStats = useMemo(() => {
+    const prefix = `${year}-${String(month + 1).padStart(2, "0")}`;
+    let totalPnL = 0;
+    for (const [date, data] of Object.entries(exitMap)) {
+      if (date.startsWith(prefix)) totalPnL += data.pnl;
+    }
+    return { totalPnL };
+  }, [exitMap, year, month]);
+
+  const daysInMonth = getDaysInMonth(year, month);
+  const firstDay = getFirstDayOfWeek(year, month);
+  const cells: (number | null)[] = [
+    ...Array(firstDay).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+  while (cells.length % 7 !== 0) cells.push(null);
+
+  function prevMonth() {
+    if (month === 0) { setYear((y) => y - 1); setMonth(11); }
+    else setMonth((m) => m - 1);
+    setSelectedDate(null);
+  }
+  function nextMonth() {
+    if (month === 11) { setYear((y) => y + 1); setMonth(0); }
+    else setMonth((m) => m + 1);
+    setSelectedDate(null);
+  }
+
+  const selectedTrades = useMemo(() => {
+    if (!selectedDate) return [];
+    const seen = new Set<string>();
+    const result: Trade[] = [];
+    for (const t of buyMap[selectedDate] ?? []) {
+      if (!seen.has(t.id)) { seen.add(t.id); result.push(t); }
+    }
+    for (const { trade } of exitMap[selectedDate]?.exits ?? []) {
+      if (!seen.has(trade.id)) { seen.add(trade.id); result.push(trade); }
+    }
+    return result;
+  }, [selectedDate, buyMap, exitMap]);
+
+  const topPadding = Platform.OS === "web" ? 67 : insets.top;
+  const bottomPadding = Platform.OS === "web" ? 34 : insets.bottom;
+  const pnlColor = monthStats.totalPnL >= 0 ? colors.profit : colors.loss;
+
+  return (
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{ paddingTop: topPadding + 16, paddingBottom: bottomPadding + 100, gap: 16 }}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.headerRow}>
+        <Pressable onPress={prevMonth} hitSlop={12} style={styles.navBtn}>
+          <Feather name="chevron-left" size={22} color={colors.text} />
+        </Pressable>
+        <View style={styles.headerCenter}>
+          <Text style={[styles.monthTitle, { color: colors.text }]}>{year}년 {month + 1}월</Text>
+          <Text style={[styles.monthPnL, { color: pnlColor }]}>
+            {monthStats.totalPnL >= 0 ? "+" : ""}{formatKRW(monthStats.totalPnL)}
+          </Text>
+        </View>
+        <Pressable onPress={nextMonth} hitSlop={12} style={styles.navBtn}>
+          <Feather name="chevron-right" size={22} color={colors.text} />
+        </Pressable>
+      </View>
+
+      <View style={[styles.calCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={styles.dayLabelRow}>
+          {DAY_LABELS.map((d, i) => (
+            <Text
+              key={d}
+              style={[styles.dayLabel, { color: i === 0 ? colors.loss : i === 6 ? "#6699FF" : colors.mutedForeground }]}
+            >
+              {d}
+            </Text>
+          ))}
+        </View>
+
+        <View style={styles.grid}>
+          {cells.map((day, idx) => {
+            if (day === null) return <View key={`e-${idx}`} style={styles.cell} />;
+            const dateStr = toDateStr(year, month, day);
+            const isSelected = selectedDate === dateStr;
+            const isToday = day === now.getDate() && month === now.getMonth() && year === now.getFullYear();
+            const col = idx % 7;
+            const textColor = col === 0 ? colors.loss : col === 6 ? "#6699FF" : colors.text;
+            const exitData = exitMap[dateStr];
+            const exitPnL = exitData?.pnl ?? 0;
+            const hasExit = !!exitData && exitData.exits.length > 0;
+            const buyTrades = buyMap[dateStr] ?? [];
+            const hasBuy = buyTrades.length > 0;
+            const anyOpen = buyTrades.some((t) => calcTradeResult(t).isOpen);
+            const dotColor = hasBuy ? (anyOpen ? colors.profit : colors.mutedForeground) : null;
+
+            return (
+              <Pressable
+                key={dateStr}
+                onPress={() => setSelectedDate(isSelected ? null : dateStr)}
+                style={[styles.cell, isSelected && { backgroundColor: colors.primary + "22", borderRadius: 10 }]}
+              >
+                <View style={[styles.dayCircle, isToday && { backgroundColor: colors.primary }]}>
+                  <Text
+                    style={[
+                      styles.dayNum,
+                      { color: isToday ? colors.primaryForeground : textColor },
+                      isSelected && !isToday && { color: colors.primary, fontWeight: "700" as const },
+                    ]}
+                  >
+                    {day}
+                  </Text>
+                </View>
+                {dotColor ? (
+                  <View style={[styles.dot, { backgroundColor: dotColor }]} />
+                ) : (
+                  <View style={styles.dotPlaceholder} />
+                )}
+                {hasExit ? (
+                  <Text
+                    style={[styles.cellPnL, { color: exitPnL >= 0 ? colors.profit : colors.loss }]}
+                    numberOfLines={1}
+                  >
+                    {exitPnL >= 0 ? "+" : "-"}{Math.abs(Math.round(exitPnL)).toLocaleString("ko-KR")}
+                  </Text>
+                ) : (
+                  <View style={styles.dotPlaceholder} />
+                )}
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {selectedDate && (
+        <View style={styles.selectedSection}>
+          <Text style={[styles.selectedTitle, { color: colors.text }]}>
+            {selectedDate.replace(/-/g, ".")} 거래
+          </Text>
+          {selectedTrades.length === 0 ? (
+            <Text style={[styles.noTrades, { color: colors.mutedForeground }]}>이 날 거래 내역이 없습니다</Text>
+          ) : (
+            selectedTrades.map((t) => {
+              const r = calcTradeResult(t);
+              const hasPnL = r.totalSold > 0;
+              const pColor = r.realizedPnL >= 0 ? colors.profit : colors.loss;
+              const dayExits = t.exits.filter((ex) => ex.date === selectedDate);
+              const isBuyDay = t.date === selectedDate;
+
+              const tColor = r.isOpen ? tickerColor(t.ticker) : colors.mutedForeground;
+              return (
+                <Pressable
+                  key={t.id}
+                  onPress={() => router.push(`/trade/${t.id}`)}
+                  style={({ pressed }) => [
+                    styles.tradeRow,
+                    { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed ? 0.75 : 1 },
+                  ]}
+                >
+                  <View style={[styles.tradeAccentBar, { backgroundColor: r.isOpen ? "#00D26A" : "#6B7280" }]} />
+                  <View style={styles.tradeMain}>
+                    <View style={styles.tradeTopRow}>
+                      <View style={[styles.tradeBadge, { backgroundColor: tColor + "18" }]}>
+                        <Text style={[styles.tradeName, { color: tColor }]} numberOfLines={1}>
+                          {t.name}
+                        </Text>
+                      </View>
+                      <View style={[styles.statusPill, { backgroundColor: r.isOpen ? colors.primary + "18" : colors.accent }]}>
+                        <Text style={[styles.statusText, { color: r.isOpen ? colors.primary : colors.mutedForeground }]}>
+                          {r.isOpen ? "진행 중" : "종료"}
+                        </Text>
+                      </View>
+                    </View>
+                    {isBuyDay && (
+                      <Text style={[styles.tradeEvent, { color: colors.mutedForeground }]}>
+                        매수 {t.date} · {r.totalBought}주 · 평단 {formatKRW(r.avgBuy)}
+                      </Text>
+                    )}
+                    {dayExits.map((ex) => {
+                      const exPnL = (ex.price - r.avgBuy) * ex.quantity;
+                      const exColor = exPnL >= 0 ? colors.profit : colors.loss;
+                      return (
+                        <View key={ex.id} style={styles.exitLine}>
+                          <Text style={[styles.tradeEvent, { color: colors.mutedForeground }]}>
+                            매도 {ex.date} · {formatKRW(ex.price)} × {ex.quantity}주
+                          </Text>
+                          <Text style={[styles.exitPnL, { color: exColor }]}>
+                            {exPnL >= 0 ? "+" : ""}{formatKRW(exPnL)}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                    {hasPnL && (
+                      <View style={styles.tradePnLRow}>
+                        <Text style={[styles.tradePnL, { color: pColor }]}>
+                          실현손익 {formatKRWSign(r.realizedPnL)}
+                        </Text>
+                        <Text style={[styles.tradeRoi, { color: pColor }]}>{formatPct(r.roi)}</Text>
+                      </View>
+                    )}
+                  </View>
+                  <Feather name="chevron-right" size={14} color={colors.mutedForeground} />
+                </Pressable>
+              );
+            })
+          )}
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20 },
+  navBtn: { padding: 4 },
+  headerCenter: { alignItems: "center", gap: 2 },
+  monthTitle: { fontSize: 20, fontWeight: "700" as const, letterSpacing: -0.3 },
+  monthPnL: { fontSize: 15, fontWeight: "700" as const },
+  calCard: { marginHorizontal: 20, borderRadius: 20, borderWidth: 1, padding: 12, gap: 4 },
+  dayLabelRow: { flexDirection: "row", marginBottom: 4 },
+  dayLabel: { flex: 1, textAlign: "center", fontSize: 12, fontWeight: "600" as const, paddingVertical: 4 },
+  grid: { flexDirection: "row", flexWrap: "wrap" },
+  cell: { width: `${100 / 7}%`, alignItems: "center", paddingVertical: 4, gap: 2 },
+  dayCircle: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center" },
+  dayNum: { fontSize: 13, fontWeight: "500" as const },
+  dot: { width: 5, height: 5, borderRadius: 3 },
+  dotPlaceholder: { width: 5, height: 5 },
+  cellPnL: { fontSize: 8, fontWeight: "600" as const, letterSpacing: -0.2 },
+  selectedSection: { paddingHorizontal: 20, gap: 10 },
+  selectedTitle: { fontSize: 17, fontWeight: "700" as const },
+  noTrades: { fontSize: 14, paddingVertical: 4 },
+  tradeRow: { flexDirection: "row", alignItems: "center", borderRadius: 14, padding: 14, borderWidth: 1, gap: 10, overflow: "hidden" },
+  tradeAccentBar: { width: 3, position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 2 },
+  tradeMain: { flex: 1, gap: 6 },
+  tradeTopRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  tradeBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
+  tradeName: { fontSize: 13, fontWeight: "700" as const },
+  statusPill: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
+  statusText: { fontSize: 10, fontWeight: "700" as const },
+  tradeEvent: { fontSize: 12 },
+  exitLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  exitPnL: { fontSize: 12, fontWeight: "700" as const },
+  tradePnLRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 },
+  tradePnL: { fontSize: 13, fontWeight: "700" as const },
+  tradeRoi: { fontSize: 11, fontWeight: "600" as const },
+});
