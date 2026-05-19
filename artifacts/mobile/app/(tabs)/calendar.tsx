@@ -6,11 +6,94 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Trade, calcTradeResult, useTrades } from "@/context/TradesContext";
 import { useColors } from "@/hooks/useColors";
-import { formatKRW, formatKRWSign, formatPct, tickerColor } from "@/utils/format";
+import { useStockPrice } from "@/hooks/useStockPrice";
+import { formatKRW, formatPct, normalizeDate, tickerColor } from "@/utils/format";
 
 const ACCOUNT_COLORS = ["#00D26A", "#6699FF", "#FF9500", "#AF52DE"];
 
 const DAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+
+function CalendarTradeRow({ trade }: { trade: Trade }) {
+  const colors = useColors();
+  const router = useRouter();
+  const result = useMemo(() => calcTradeResult(trade), [trade]);
+  const pnlColor = result.realizedPnL >= 0 ? colors.profit : colors.loss;
+  const hasPnL = result.totalSold > 0;
+  const displayDate = normalizeDate(trade.date);
+  const tColor = result.isOpen ? tickerColor(trade.ticker) : colors.mutedForeground;
+  const hasRemaining = result.isOpen && result.remainingQty > 0;
+
+  const { data: priceData } = useStockPrice(hasRemaining ? trade.ticker : undefined);
+  const unrealizedPnL = priceData?.price && hasRemaining
+    ? (priceData.price - result.avgBuy) * result.remainingQty
+    : null;
+  const unrealizedColor = unrealizedPnL !== null
+    ? (unrealizedPnL >= 0 ? colors.profit : colors.loss)
+    : colors.mutedForeground;
+
+  return (
+    <Pressable
+      onPress={() => router.push(`/trade/${trade.id}`)}
+      style={({ pressed }) => [
+        styles.row,
+        { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed ? 0.75 : 1 },
+      ]}
+    >
+      <View style={[styles.accentBar, { backgroundColor: result.isOpen ? "#00D26A" : "#6B7280" }]} />
+      <View style={[styles.tickerBadge, { backgroundColor: tColor + "18" }]}>
+        <Text style={[styles.buyLabel, { color: colors.mutedForeground }]}>평균매수가</Text>
+        <Text style={[styles.tickerText, { color: tColor }]} numberOfLines={1} adjustsFontSizeToFit>
+          {formatKRW(result.avgBuy)}
+        </Text>
+      </View>
+      <View style={styles.rowMid}>
+        <Text style={[styles.rowName, { color: tColor }]} numberOfLines={1}>{trade.name}</Text>
+        <Text style={[styles.rowDate, { color: colors.mutedForeground }]}>{displayDate}</Text>
+        <View style={styles.rowStats}>
+          <Text style={[styles.rowStat, { color: colors.mutedForeground }]}>매수 {result.totalBought}주</Text>
+          {result.totalSold > 0 && (
+            <Text style={[styles.rowStat, { color: colors.mutedForeground }]}> · 매도 {result.totalSold}주</Text>
+          )}
+        </View>
+        {unrealizedPnL !== null && (
+          <View style={[styles.unrealizedPill, { backgroundColor: unrealizedColor + "16" }]}>
+            <Text style={[styles.unrealizedText, { color: unrealizedColor }]}>
+              미실현 {unrealizedPnL >= 0 ? "+" : ""}{formatKRW(unrealizedPnL)}
+              {" "}({priceData?.price ? formatPct(((priceData.price - result.avgBuy) / result.avgBuy) * 100) : ""})
+            </Text>
+          </View>
+        )}
+        {(trade.tags ?? []).length > 0 && (
+          <View style={styles.rowTags}>
+            {(trade.tags ?? []).map((tag) => (
+              <View key={tag} style={[styles.rowTagPill, { backgroundColor: colors.primary + "18" }]}>
+                <Text style={[styles.rowTagText, { color: colors.primary }]}>{tag}</Text>
+              </View>
+            ))}
+          </View>
+        )}
+      </View>
+      <View style={styles.rowRight}>
+        {hasPnL ? (
+          <>
+            <Text style={[styles.rowPnL, { color: pnlColor }]}>
+              {result.realizedPnL >= 0 ? "+" : "-"}{formatKRW(Math.abs(result.realizedPnL))}
+            </Text>
+            <Text style={[styles.rowRoi, { color: pnlColor }]}>{formatPct(result.roi)}</Text>
+          </>
+        ) : (
+          <Text style={[styles.rowPnL, { color: colors.mutedForeground }]}>—</Text>
+        )}
+        <View style={[styles.statusBadge, { backgroundColor: result.isOpen ? colors.primary + "18" : colors.accent }]}>
+          <Text style={[styles.statusText, { color: result.isOpen ? colors.primary : colors.mutedForeground }]}>
+            {result.isOpen ? "진행 중" : "종료"}
+          </Text>
+        </View>
+      </View>
+      <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
+    </Pressable>
+  );
+}
 
 function getDaysInMonth(year: number, month: number) {
   return new Date(year, month + 1, 0).getDate();
@@ -224,69 +307,7 @@ export default function CalendarScreen() {
           {selectedTrades.length === 0 ? (
             <Text style={[styles.noTrades, { color: colors.mutedForeground }]}>이 날 거래 내역이 없습니다</Text>
           ) : (
-            selectedTrades.map((t) => {
-              const r = calcTradeResult(t);
-              const hasPnL = r.totalSold > 0;
-              const pColor = r.realizedPnL >= 0 ? colors.profit : colors.loss;
-              const dayExits = t.exits.filter((ex) => ex.date === selectedDate);
-              const isBuyDay = t.date === selectedDate;
-
-              const tColor = r.isOpen ? tickerColor(t.ticker) : colors.mutedForeground;
-              return (
-                <Pressable
-                  key={t.id}
-                  onPress={() => router.push(`/trade/${t.id}`)}
-                  style={({ pressed }) => [
-                    styles.tradeRow,
-                    { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed ? 0.75 : 1 },
-                  ]}
-                >
-                  <View style={[styles.tradeAccentBar, { backgroundColor: r.isOpen ? "#00D26A" : "#6B7280" }]} />
-                  <View style={styles.tradeMain}>
-                    <View style={styles.tradeTopRow}>
-                      <View style={[styles.tradeBadge, { backgroundColor: tColor + "18" }]}>
-                        <Text style={[styles.tradeName, { color: tColor }]} numberOfLines={1}>
-                          {t.name}
-                        </Text>
-                      </View>
-                      <View style={[styles.statusPill, { backgroundColor: r.isOpen ? colors.primary + "18" : colors.accent }]}>
-                        <Text style={[styles.statusText, { color: r.isOpen ? colors.primary : colors.mutedForeground }]}>
-                          {r.isOpen ? "진행 중" : "종료"}
-                        </Text>
-                      </View>
-                    </View>
-                    {isBuyDay && (
-                      <Text style={[styles.tradeEvent, { color: colors.mutedForeground }]}>
-                        매수 {t.date} · {r.totalBought}주 · 평단 {formatKRW(r.avgBuy)}
-                      </Text>
-                    )}
-                    {dayExits.map((ex) => {
-                      const exPnL = (ex.price - r.avgBuy) * ex.quantity;
-                      const exColor = exPnL >= 0 ? colors.profit : colors.loss;
-                      return (
-                        <View key={ex.id} style={styles.exitLine}>
-                          <Text style={[styles.tradeEvent, { color: colors.mutedForeground }]}>
-                            매도 {ex.date} · {formatKRW(ex.price)} × {ex.quantity}주
-                          </Text>
-                          <Text style={[styles.exitPnL, { color: exColor }]}>
-                            {exPnL >= 0 ? "+" : ""}{formatKRW(exPnL)}
-                          </Text>
-                        </View>
-                      );
-                    })}
-                    {hasPnL && (
-                      <View style={styles.tradePnLRow}>
-                        <Text style={[styles.tradePnL, { color: pColor }]}>
-                          실현손익 {formatKRWSign(r.realizedPnL)}
-                        </Text>
-                        <Text style={[styles.tradeRoi, { color: pColor }]}>{formatPct(r.roi)}</Text>
-                      </View>
-                    )}
-                  </View>
-                  <Feather name="chevron-right" size={14} color={colors.mutedForeground} />
-                </Pressable>
-              );
-            })
+            selectedTrades.map((t) => <CalendarTradeRow key={t.id} trade={t} />)
           )}
         </View>
       )}
@@ -318,18 +339,24 @@ const styles = StyleSheet.create({
   selectedSection: { paddingHorizontal: 20, gap: 10 },
   selectedTitle: { fontSize: 17, fontWeight: "700" as const },
   noTrades: { fontSize: 14, paddingVertical: 4 },
-  tradeRow: { flexDirection: "row", alignItems: "center", borderRadius: 14, padding: 14, borderWidth: 1, gap: 10, overflow: "hidden" },
-  tradeAccentBar: { width: 3, position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 2 },
-  tradeMain: { flex: 1, gap: 6 },
-  tradeTopRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  tradeBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
-  tradeName: { fontSize: 13, fontWeight: "700" as const },
-  statusPill: { borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
-  statusText: { fontSize: 10, fontWeight: "700" as const },
-  tradeEvent: { fontSize: 12 },
-  exitLine: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  exitPnL: { fontSize: 12, fontWeight: "700" as const },
-  tradePnLRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 },
-  tradePnL: { fontSize: 13, fontWeight: "700" as const },
-  tradeRoi: { fontSize: 11, fontWeight: "600" as const },
+  row: { flexDirection: "row", alignItems: "center", borderRadius: 16, padding: 14, borderWidth: 1, gap: 10, overflow: "hidden" },
+  accentBar: { width: 3, height: "100%", borderRadius: 2, position: "absolute", left: 0, top: 0, bottom: 0 },
+  tickerBadge: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, minWidth: 80, maxWidth: 100, alignItems: "center", gap: 3 },
+  buyLabel: { fontSize: 9, fontWeight: "600" as const, letterSpacing: 0.5 },
+  tickerText: { fontSize: 12, fontWeight: "700" as const, letterSpacing: 0.2 },
+  rowMid: { flex: 1, gap: 2 },
+  rowName: { fontSize: 14, fontWeight: "700" as const },
+  rowDate: { fontSize: 11, fontWeight: "500" as const },
+  rowStats: { flexDirection: "row" },
+  rowStat: { fontSize: 11 },
+  rowTags: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 2 },
+  rowTagPill: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 },
+  rowTagText: { fontSize: 9, fontWeight: "700" as const, letterSpacing: 0.3 },
+  rowRight: { alignItems: "flex-end", gap: 3 },
+  rowPnL: { fontSize: 14, fontWeight: "700" as const },
+  rowRoi: { fontSize: 11, fontWeight: "600" as const },
+  statusBadge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  statusText: { fontSize: 9, fontWeight: "700" as const, letterSpacing: 0.3 },
+  unrealizedPill: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, marginTop: 3, alignSelf: "flex-start" },
+  unrealizedText: { fontSize: 10, fontWeight: "700" as const, letterSpacing: 0.2 },
 });
