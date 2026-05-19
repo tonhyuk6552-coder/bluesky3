@@ -11,9 +11,9 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Account, Trade, calcTradeResult, useTrades } from "@/context/TradesContext";
 import { ConfirmModal } from "@/components/ConfirmModal";
-import { fetchStockPrice } from "@/hooks/useStockPrice";
+import { fetchStockPrice, useStockPrice } from "@/hooks/useStockPrice";
 import { useColors } from "@/hooks/useColors";
-import { formatKRW, formatPct, tickerColor } from "@/utils/format";
+import { formatKRW, formatPct, normalizeDate, tickerColor } from "@/utils/format";
 
 const ACCOUNT_COLORS = ["#00D26A", "#6699FF", "#FF9500", "#AF52DE"];
 
@@ -93,7 +93,20 @@ function OpenPositionRow({ trade }: { trade: Trade }) {
   const colors = useColors();
   const router = useRouter();
   const result = useMemo(() => calcTradeResult(trade), [trade]);
-  const tColor = tickerColor(trade.ticker);
+  const pnlColor = result.realizedPnL >= 0 ? colors.profit : colors.loss;
+  const hasPnL = result.totalSold > 0;
+  const displayDate = normalizeDate(trade.date);
+  const tColor = result.isOpen ? tickerColor(trade.ticker) : colors.mutedForeground;
+  const hasRemaining = result.isOpen && result.remainingQty > 0;
+
+  const { data: priceData } = useStockPrice(hasRemaining ? trade.ticker : undefined);
+  const unrealizedPnL = priceData?.price && hasRemaining
+    ? (priceData.price - result.avgBuy) * result.remainingQty
+    : null;
+  const unrealizedColor = unrealizedPnL !== null
+    ? (unrealizedPnL >= 0 ? colors.profit : colors.loss)
+    : colors.mutedForeground;
+
   return (
     <Pressable
       onPress={() => router.push(`/trade/${trade.id}`)}
@@ -102,15 +115,56 @@ function OpenPositionRow({ trade }: { trade: Trade }) {
         { backgroundColor: colors.card, borderColor: colors.border, opacity: pressed ? 0.75 : 1 },
       ]}
     >
-      <View style={[styles.posAccentBar, { backgroundColor: "#00D26A" }]} />
-      <View style={[styles.posBadge, { backgroundColor: tColor + "18" }]}>
-        <Text style={[styles.posName, { color: tColor }]} numberOfLines={1}>{trade.name}</Text>
+      <View style={[styles.posAccentBar, { backgroundColor: result.isOpen ? "#00D26A" : "#6B7280" }]} />
+      <View style={[styles.posTickerBadge, { backgroundColor: tColor + "18" }]}>
+        <Text style={[styles.posBuyLabel, { color: colors.mutedForeground }]}>평균매수가</Text>
+        <Text style={[styles.posTickerText, { color: tColor }]} numberOfLines={1} adjustsFontSizeToFit>
+          {formatKRW(result.avgBuy)}
+        </Text>
       </View>
       <View style={styles.posMid}>
-        <Text style={[styles.posDate, { color: colors.mutedForeground }]}>{trade.date}</Text>
-        <Text style={[styles.posQty, { color: colors.mutedForeground }]}>잔여 {result.remainingQty}주 · 매수가 {formatKRW(result.avgBuy)}</Text>
+        <Text style={[styles.posName, { color: tColor }]} numberOfLines={1}>{trade.name}</Text>
+        <Text style={[styles.posDate, { color: colors.mutedForeground }]}>{displayDate}</Text>
+        <View style={styles.posStats}>
+          <Text style={[styles.posStat, { color: colors.mutedForeground }]}>매수 {result.totalBought}주</Text>
+          {result.totalSold > 0 && (
+            <Text style={[styles.posStat, { color: colors.mutedForeground }]}> · 매도 {result.totalSold}주</Text>
+          )}
+        </View>
+        {unrealizedPnL !== null && (
+          <View style={[styles.posUnrealizedPill, { backgroundColor: unrealizedColor + "16" }]}>
+            <Text style={[styles.posUnrealizedText, { color: unrealizedColor }]}>
+              미실현 {unrealizedPnL >= 0 ? "+" : ""}{formatKRW(unrealizedPnL)}
+              {" "}({priceData?.price ? formatPct(((priceData.price - result.avgBuy) / result.avgBuy) * 100) : ""})
+            </Text>
+          </View>
+        )}
+        {(trade.tags ?? []).length > 0 && (
+          <View style={styles.posTagRow}>
+            {(trade.tags ?? []).map((tag) => (
+              <View key={tag} style={[styles.posTagPill, { backgroundColor: colors.primary + "18" }]}>
+                <Text style={[styles.posTagText, { color: colors.primary }]}>{tag}</Text>
+              </View>
+            ))}
+          </View>
+        )}
       </View>
-      <Feather name="chevron-right" size={14} color={colors.mutedForeground} />
+      <View style={styles.posRight}>
+        {hasPnL ? (
+          <>
+            <Text style={[styles.posPnL, { color: pnlColor }]}>
+              {result.realizedPnL >= 0 ? "+" : "-"}{formatKRW(Math.abs(result.realizedPnL))}
+            </Text>
+            <Text style={[styles.posRoi, { color: pnlColor }]}>{formatPct(result.roi)}</Text>
+          </>
+        ) : (
+          <Text style={[styles.posPnL, { color: colors.mutedForeground }]}>—</Text>
+        )}
+        <View style={[styles.posStatusBadge, { backgroundColor: colors.primary + "18" }]}>
+          <Text style={[styles.posStatusText, { color: colors.primary }]}>진행 중</Text>
+        </View>
+      </View>
+      <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
     </Pressable>
   );
 }
@@ -496,13 +550,26 @@ const styles = StyleSheet.create({
   accountPnL: { fontSize: 18, fontWeight: "700" as const, letterSpacing: -0.3 },
   accountMeta: { fontSize: 11 },
   accountOpenItems: { marginTop: 4, gap: 2 },
-  posRow: { flexDirection: "row", alignItems: "center", borderRadius: 14, padding: 12, borderWidth: 1, gap: 10, overflow: "hidden" },
-  posAccentBar: { width: 3, position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 2 },
-  posBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5, maxWidth: 90 },
-  posName: { fontSize: 12, fontWeight: "700" as const },
+  posRow: { flexDirection: "row", alignItems: "center", borderRadius: 16, padding: 14, borderWidth: 1, gap: 10, overflow: "hidden" },
+  posAccentBar: { width: 3, height: "100%", borderRadius: 2, position: "absolute", left: 0, top: 0, bottom: 0 },
+  posTickerBadge: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, minWidth: 80, maxWidth: 100, alignItems: "center", gap: 3 },
+  posBuyLabel: { fontSize: 9, fontWeight: "600" as const, letterSpacing: 0.5 },
+  posTickerText: { fontSize: 12, fontWeight: "700" as const, letterSpacing: 0.2 },
   posMid: { flex: 1, gap: 2 },
-  posDate: { fontSize: 11 },
-  posQty: { fontSize: 11 },
+  posName: { fontSize: 14, fontWeight: "700" as const },
+  posDate: { fontSize: 11, fontWeight: "500" as const },
+  posStats: { flexDirection: "row" },
+  posStat: { fontSize: 11 },
+  posTagRow: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 2 },
+  posTagPill: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2 },
+  posTagText: { fontSize: 9, fontWeight: "700" as const, letterSpacing: 0.3 },
+  posRight: { alignItems: "flex-end", gap: 3 },
+  posPnL: { fontSize: 14, fontWeight: "700" as const },
+  posRoi: { fontSize: 11, fontWeight: "600" as const },
+  posStatusBadge: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  posStatusText: { fontSize: 9, fontWeight: "700" as const, letterSpacing: 0.3 },
+  posUnrealizedPill: { borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3, marginTop: 3, alignSelf: "flex-start" },
+  posUnrealizedText: { fontSize: 10, fontWeight: "700" as const, letterSpacing: 0.2 },
   recentRow: { flexDirection: "row", alignItems: "center", borderRadius: 14, padding: 12, borderWidth: 1, gap: 10 },
   recentBadge: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5, maxWidth: 90 },
   recentTicker: { fontSize: 12, fontWeight: "700" as const },
