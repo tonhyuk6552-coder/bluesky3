@@ -208,12 +208,13 @@ export default function ChartScreen() {
 
   const effectiveTicker = selectedTicker ?? (tickers[0]?.ticker ?? null);
 
-  const { data: chartData, isLoading, isError } = useQuery({
+  const { data: chartData, isLoading, isError, refetch } = useQuery({
     queryKey: ["chart", effectiveTicker, period.interval, period.range],
     queryFn: () => fetchChartData(effectiveTicker!, period.interval, period.range),
     enabled: !!effectiveTicker,
     staleTime: 60_000,
-    retry: 1,
+    refetchOnMount: "always",
+    retry: 2,
   });
 
   const { markers, avgPrice } = useMemo(() => {
@@ -302,7 +303,7 @@ export default function ChartScreen() {
         </ScrollView>
 
         {tickers.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
+          <View style={styles.tickerWrap}>
             {tickers.map(({ ticker, name }) => {
               const isActive = effectiveTicker === ticker;
               return (
@@ -316,7 +317,7 @@ export default function ChartScreen() {
                 </Pressable>
               );
             })}
-          </ScrollView>
+          </View>
         )}
 
         <View style={styles.periodRow}>
@@ -346,6 +347,12 @@ export default function ChartScreen() {
           <View style={styles.empty}>
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>차트 데이터를 불러올 수 없습니다</Text>
             <Text style={[styles.emptySubText, { color: colors.mutedForeground }]}>Yahoo Finance에서 데이터를 가져옵니다</Text>
+            <Pressable
+              onPress={() => refetch()}
+              style={[styles.retryBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              <Text style={[styles.retryText, { color: colors.primary }]}>다시 시도</Text>
+            </Pressable>
           </View>
         ) : (
           <WebView
@@ -381,6 +388,9 @@ const styles = StyleSheet.create({
   chartArea: { flex: 1 },
   webview: { flex: 1, backgroundColor: "#111113" },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", gap: 8 },
+  tickerWrap: { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: 8 },
+  retryBtn: { marginTop: 4, borderRadius: 12, borderWidth: 1, paddingHorizontal: 20, paddingVertical: 9 },
+  retryText: { fontSize: 14, fontWeight: "600" as const },
   emptyText: { fontSize: 14 },
   emptySubText: { fontSize: 12 },
 });
