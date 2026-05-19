@@ -1,365 +1,386 @@
-import { Feather } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Defs, Line, LinearGradient, Path, Rect, Stop, Text as SvgText } from "react-native-svg";
+import WebView from "react-native-webview";
 
 import { calcTradeResult, useTrades } from "@/context/TradesContext";
 import { useColors } from "@/hooks/useColors";
-import { formatKRW } from "@/utils/format";
 
 const ACCOUNT_COLORS = ["#00D26A", "#6699FF", "#FF9500", "#AF52DE"];
-const CHART_W = 320;
 
-function MonthlyBarChart({ data }: { data: { label: string; pnl: number }[] }) {
-  const colors = useColors();
-  if (data.length === 0) return null;
+const PERIODS = [
+  { label: "1일", interval: "5m", range: "1d", intraday: true },
+  { label: "1주", interval: "1h", range: "5d", intraday: true },
+  { label: "1월", interval: "1d", range: "1mo", intraday: false },
+  { label: "3월", interval: "1d", range: "3mo", intraday: false },
+  { label: "1년", interval: "1wk", range: "1y", intraday: false },
+];
 
-  const BAR_H = 180;
-  const PAD_L = 64;
-  const PAD_R = 12;
-  const PAD_T = 16;
-  const PAD_B = 32;
-  const chartW = CHART_W - PAD_L - PAD_R;
-  const chartH = BAR_H - PAD_T - PAD_B;
-
-  const maxAbs = Math.max(...data.map((d) => Math.abs(d.pnl)), 1);
-  const barW = Math.max(4, Math.min(24, chartW / data.length - 4));
-  const zeroY = PAD_T + chartH / 2;
-
-  const yLabels = [-maxAbs, -maxAbs / 2, 0, maxAbs / 2, maxAbs];
-
-  return (
-    <View>
-      <Svg width="100%" height={BAR_H} viewBox={`0 0 ${CHART_W} ${BAR_H}`}>
-        <Defs>
-          <LinearGradient id="barGradPos" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor={colors.profit} stopOpacity={1} />
-            <Stop offset="100%" stopColor={colors.profit} stopOpacity={0.6} />
-          </LinearGradient>
-          <LinearGradient id="barGradNeg" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor={colors.loss} stopOpacity={0.6} />
-            <Stop offset="100%" stopColor={colors.loss} stopOpacity={1} />
-          </LinearGradient>
-        </Defs>
-
-        {yLabels.map((v, i) => {
-          const y = PAD_T + (1 - (v + maxAbs) / (2 * maxAbs)) * chartH;
-          return (
-            <Line key={i} x1={PAD_L} y1={y} x2={CHART_W - PAD_R} y2={y}
-              stroke={colors.border} strokeWidth={0.5} />
-          );
-        })}
-
-        <Line x1={PAD_L} y1={PAD_T} x2={PAD_L} y2={PAD_T + chartH}
-          stroke={colors.border} strokeWidth={0.5} />
-        <Line x1={PAD_L} y1={zeroY} x2={CHART_W - PAD_R} y2={zeroY}
-          stroke={colors.mutedForeground} strokeWidth={1} strokeDasharray="3,3" />
-
-        {data.map((d, i) => {
-          const x = PAD_L + (i / data.length) * chartW + (chartW / data.length - barW) / 2;
-          const barH = Math.abs(d.pnl) / maxAbs * (chartH / 2);
-          const y = d.pnl >= 0 ? zeroY - barH : zeroY;
-          const fill = d.pnl >= 0 ? "url(#barGradPos)" : "url(#barGradNeg)";
-          return (
-            <Rect key={i} x={x} y={y} width={barW} height={Math.max(barH, 1)}
-              fill={fill} rx={2} />
-          );
-        })}
-
-        {yLabels.map((v, i) => {
-          const y = PAD_T + (1 - (v + maxAbs) / (2 * maxAbs)) * chartH;
-          const label = v === 0 ? "0" : (Math.abs(v) >= 1_000_000
-            ? `${(v / 1_000_000).toFixed(0)}M`
-            : Math.abs(v) >= 1_000
-              ? `${(v / 1_000).toFixed(0)}K`
-              : `${v}`);
-          return (
-            <SvgText key={i} x={PAD_L - 4} y={y + 3} fontSize={8}
-              fill={colors.mutedForeground} textAnchor="end">
-              {label}
-            </SvgText>
-          );
-        })}
-
-        {data.map((d, i) => {
-          const x = PAD_L + (i / data.length) * chartW + (chartW / data.length) / 2;
-          return (
-            <SvgText key={i} x={x} y={BAR_H - PAD_B + 14} fontSize={8}
-              fill={colors.mutedForeground} textAnchor="middle">
-              {d.label}
-            </SvgText>
-          );
-        })}
-      </Svg>
-    </View>
-  );
+function getApiBase(): string {
+  const domain = process.env.EXPO_PUBLIC_DOMAIN;
+  if (domain) return `https://${domain}`;
+  return process.env.EXPO_PUBLIC_API_URL ?? "";
 }
 
-function EquityCurveChart({ data }: { data: { date: string; cumPnL: number }[] }) {
-  const colors = useColors();
-  if (data.length < 2) return (
-    <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}>
-      <Text style={{ color: colors.mutedForeground, fontSize: 13 }}>
-        거래를 기록하면 수익 곡선이 표시됩니다
-      </Text>
-    </View>
-  );
+function normalizeYahooTicker(ticker: string): string {
+  if (/^\d{6}$/.test(ticker)) return `${ticker}.KS`;
+  if (/^\d{6}\.(KQ|KS)$/.test(ticker)) return ticker;
+  return ticker;
+}
 
-  const H = 160;
-  const PAD_L = 64;
-  const PAD_R = 12;
-  const PAD_T = 16;
-  const PAD_B = 24;
-  const chartW = CHART_W - PAD_L - PAD_R;
-  const chartH = H - PAD_T - PAD_B;
+interface Candle {
+  time: number | string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
 
-  const values = data.map((d) => d.cumPnL);
-  const minVal = Math.min(0, ...values);
-  const maxVal = Math.max(0, ...values);
-  const range = maxVal - minVal || 1;
+interface ChartData {
+  candles: Candle[];
+  currency: string;
+}
 
-  const toX = (i: number) => PAD_L + (i / (data.length - 1)) * chartW;
-  const toY = (v: number) => PAD_T + chartH - ((v - minVal) / range) * chartH;
-
-  const pts = data.map((d, i) => ({ x: toX(i), y: toY(d.cumPnL) }));
-  const lastPt = pts[pts.length - 1];
-  const lastVal = values[values.length - 1];
-  const lineColor = lastVal >= 0 ? colors.profit : colors.loss;
-
-  let p = `M ${pts[0].x} ${pts[0].y}`;
-  for (let i = 1; i < pts.length; i++) {
-    const cp1x = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * 0.4;
-    const cp2x = pts[i].x - (pts[i].x - pts[i - 1].x) * 0.4;
-    p += ` C ${cp1x} ${pts[i - 1].y}, ${cp2x} ${pts[i].y}, ${pts[i].x} ${pts[i].y}`;
+async function fetchChartData(ticker: string, interval: string, range: string): Promise<ChartData> {
+  if (Platform.OS === "web") {
+    const res = await fetch(
+      `${getApiBase()}/api/chart/${encodeURIComponent(ticker)}?interval=${interval}&range=${range}`
+    );
+    if (!res.ok) throw new Error("Failed to fetch chart data");
+    return res.json() as Promise<ChartData>;
   }
-  const bottom = toY(minVal);
-  const gp = p + ` L ${lastPt.x} ${bottom} L ${pts[0].x} ${bottom} Z`;
 
-  const zeroY = toY(0);
-  const yLabels = [minVal, (minVal + maxVal) / 2, maxVal];
+  const normalized = normalizeYahooTicker(ticker);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(normalized)}?interval=${interval}&range=${range}`;
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!res.ok) throw new Error("Failed");
+  const data = (await res.json()) as {
+    chart?: { result?: Array<{ timestamp?: number[]; meta?: { currency?: string }; indicators?: { quote?: Array<{ open?: (number | null)[]; high?: (number | null)[]; low?: (number | null)[]; close?: (number | null)[] }> } }> };
+  };
+  const result = data?.chart?.result?.[0];
+  if (!result) throw new Error("No data");
+  const timestamps: number[] = result.timestamp ?? [];
+  const quote = result.indicators?.quote?.[0];
+  if (!quote) throw new Error("No quote");
+  const isDailyOrWeekly = ["1d", "1wk", "1mo"].includes(interval);
+  const candles: Candle[] = timestamps
+    .map((ts, i) => {
+      const open = quote.open?.[i];
+      const high = quote.high?.[i];
+      const low = quote.low?.[i];
+      const close = quote.close?.[i];
+      if (open == null || close == null || high == null || low == null) return null;
+      const time = isDailyOrWeekly ? new Date(ts * 1000).toISOString().slice(0, 10) : ts;
+      return { time, open, high, low, close };
+    })
+    .filter((c): c is Candle => c !== null);
+  return { candles, currency: result.meta?.currency ?? "KRW" };
+}
 
-  return (
-    <Svg width="100%" height={H} viewBox={`0 0 ${CHART_W} ${H}`}>
-      <Defs>
-        <LinearGradient id="equityGrad" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0%" stopColor={lineColor} stopOpacity={0.3} />
-          <Stop offset="100%" stopColor={lineColor} stopOpacity={0} />
-        </LinearGradient>
-      </Defs>
-      <Line x1={PAD_L} y1={PAD_T} x2={PAD_L} y2={PAD_T + chartH}
-        stroke={colors.border} strokeWidth={0.5} />
-      {minVal < 0 && maxVal > 0 && (
-        <Line x1={PAD_L} y1={zeroY} x2={CHART_W - PAD_R} y2={zeroY}
-          stroke={colors.mutedForeground} strokeWidth={1} strokeDasharray="3,3" />
-      )}
-      <Path d={gp} fill="url(#equityGrad)" />
-      <Path d={p} fill="none" stroke={lineColor} strokeWidth={2.5} />
-      {yLabels.map((v, i) => {
-        const y = toY(v);
-        const label = Math.abs(v) >= 1_000_000
-          ? `${(v / 1_000_000).toFixed(1)}M`
-          : Math.abs(v) >= 1_000
-            ? `${(v / 1_000).toFixed(0)}K`
-            : `${Math.round(v)}`;
-        return (
-          <SvgText key={i} x={PAD_L - 4} y={y + 3} fontSize={8}
-            fill={colors.mutedForeground} textAnchor="end">
-            {label}
-          </SvgText>
-        );
-      })}
-    </Svg>
-  );
+function buildChartHtml(candles: Candle[], markers: object[], avgPrice: number, currency: string, intraday: boolean): string {
+  const isKRW = currency === "KRW";
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{width:100%;height:100%;background:#111113;overflow:hidden;}
+#chart{width:100%;height:100%;}
+#tip{position:fixed;top:10px;left:10px;z-index:999;background:rgba(30,30,35,0.96);border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 14px;color:#EBEBF5;font-size:12px;font-family:-apple-system,sans-serif;display:none;pointer-events:none;min-width:180px;max-width:240px;backdrop-filter:blur(8px);}
+.r{display:flex;justify-content:space-between;gap:12px;margin:2px 0;}
+.l{color:#8E8E93;}
+.sep{margin-top:7px;padding-top:7px;border-top:1px solid rgba(255,255,255,0.1);font-weight:700;}
+</style>
+</head>
+<body>
+<div id="chart"></div>
+<div id="tip"></div>
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+var CANDLES=${JSON.stringify(candles)};
+var MARKERS=${JSON.stringify(markers)};
+var AVG=${avgPrice};
+var IS_KRW=${isKRW};
+var INTRADAY=${intraday};
+
+function fp(p){
+  if(p==null)return'—';
+  if(IS_KRW)return p.toLocaleString('ko-KR')+'원';
+  return '$'+p.toFixed(2);
+}
+function ft(t){
+  if(typeof t==='string')return t;
+  var d=new Date(t*1000);
+  if(INTRADAY){
+    return d.toLocaleDateString('ko-KR')+' '+d.toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
+  }
+  return d.toLocaleDateString('ko-KR');
+}
+
+var chart=LightweightCharts.createChart(document.getElementById('chart'),{
+  layout:{background:{color:'#111113'},textColor:'#8E8E93'},
+  grid:{vertLines:{color:'#1E1E22'},horzLines:{color:'#1E1E22'}},
+  crosshair:{mode:LightweightCharts.CrosshairMode.Normal,vertLine:{color:'#3A3A3C',labelBackgroundColor:'#2C2C2E'},horzLine:{color:'#3A3A3C',labelBackgroundColor:'#2C2C2E'}},
+  rightPriceScale:{borderColor:'#2C2C2E',textColor:'#8E8E93'},
+  timeScale:{borderColor:'#2C2C2E',timeVisible:INTRADAY,secondsVisible:false},
+  handleScroll:true,
+  handleScale:true,
+  width:window.innerWidth,
+  height:window.innerHeight,
+});
+
+var cs=chart.addCandlestickSeries({
+  upColor:'#00D26A',downColor:'#FF3B30',
+  borderUpColor:'#00D26A',borderDownColor:'#FF3B30',
+  wickUpColor:'#00D26A',wickDownColor:'#FF3B30',
+});
+
+if(CANDLES.length>0)cs.setData(CANDLES);
+
+if(MARKERS.length>0)cs.setMarkers(MARKERS);
+
+if(AVG>0){
+  cs.createPriceLine({
+    price:AVG,color:'#6699FF',lineWidth:1,
+    lineStyle:LightweightCharts.LineStyle.Dashed,
+    axisLabelVisible:true,title:'평균단가',
+  });
+}
+
+window.addEventListener('resize',function(){
+  chart.applyOptions({width:window.innerWidth,height:window.innerHeight});
+});
+
+var tip=document.getElementById('tip');
+var mmap={};
+MARKERS.forEach(function(m){mmap[m.time]=m;});
+
+chart.subscribeCrosshairMove(function(param){
+  if(!param||!param.time||!param.point){tip.style.display='none';return;}
+  var d=param.seriesData.get(cs);
+  if(!d){tip.style.display='none';return;}
+  var mk=mmap[param.time];
+  var html='<div class="r"><span class="l">시간</span><span>'+ft(param.time)+'</span></div>';
+  html+='<div class="r"><span class="l">시가</span><span>'+fp(d.open)+'</span></div>';
+  html+='<div class="r"><span class="l">고가</span><span style="color:#00D26A">'+fp(d.high)+'</span></div>';
+  html+='<div class="r"><span class="l">저가</span><span style="color:#FF3B30">'+fp(d.low)+'</span></div>';
+  html+='<div class="r"><span class="l">종가</span><span>'+fp(d.close)+'</span></div>';
+  if(AVG>0){
+    var diff=d.close-AVG;
+    var pct=(AVG>0?(diff/AVG*100):0).toFixed(2);
+    var col=diff>=0?'#00D26A':'#FF3B30';
+    html+='<div class="r sep"><span class="l">평균단가 대비</span><span style="color:'+col+'">'+(diff>=0?'+':'')+fp(diff)+' ('+pct+'%)</span></div>';
+  }
+  if(mk){
+    html+='<div class="sep" style="color:'+mk.color+'">'+mk.text+'</div>';
+  }
+  tip.innerHTML=html;
+  tip.style.display='block';
+});
+</script>
+</body>
+</html>`;
 }
 
 export default function ChartScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { trades, accounts } = useTrades();
+
   const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
+  const [periodIdx, setPeriodIdx] = useState(2);
 
+  const period = PERIODS[periodIdx];
   const topPadding = Platform.OS === "web" ? 67 : insets.top;
-  const bottomPadding = Platform.OS === "web" ? 34 : insets.bottom;
 
-  const filteredTrades = useMemo(
-    () => accountFilter ? trades.filter((t) => t.accountId === accountFilter) : trades,
-    [trades, accountFilter]
-  );
+  const tickers = useMemo(() => {
+    const filtered = accountFilter ? trades.filter((t) => t.accountId === accountFilter) : trades;
+    const map = new Map<string, string>();
+    for (const t of filtered) {
+      if (!map.has(t.ticker)) map.set(t.ticker, t.name);
+    }
+    return Array.from(map.entries()).map(([ticker, name]) => ({ ticker, name }));
+  }, [trades, accountFilter]);
 
-  const { equityData, monthlyData, stats } = useMemo(() => {
-    const exitEvents: { date: string; pnl: number }[] = [];
-    for (const t of filteredTrades) {
+  const effectiveTicker = selectedTicker ?? (tickers[0]?.ticker ?? null);
+
+  const { data: chartData, isLoading, isError } = useQuery({
+    queryKey: ["chart", effectiveTicker, period.interval, period.range],
+    queryFn: () => fetchChartData(effectiveTicker!, period.interval, period.range),
+    enabled: !!effectiveTicker,
+    staleTime: 60_000,
+    retry: 1,
+  });
+
+  const { markers, avgPrice } = useMemo(() => {
+    if (!effectiveTicker) return { markers: [], avgPrice: 0 };
+
+    const relevant = (accountFilter ? trades.filter((t) => t.accountId === accountFilter) : trades).filter(
+      (t) => t.ticker === effectiveTicker
+    );
+
+    const markers: object[] = [];
+    let totalCost = 0;
+    let totalQty = 0;
+
+    for (const t of relevant) {
       const r = calcTradeResult(t);
-      for (const ex of t.exits) {
-        if (!ex.date) continue;
-        const exPnL = (ex.price - r.avgBuy) * ex.quantity;
-        exitEvents.push({ date: ex.date, pnl: exPnL });
+      totalCost += r.avgBuy * t.entries.reduce((s, e) => s + e.quantity, 0);
+      totalQty += t.entries.reduce((s, e) => s + e.quantity, 0);
+
+      for (const entry of t.entries) {
+        const time = period.intraday
+          ? Math.floor(entry.timestamp / 1000)
+          : new Date(entry.timestamp).toISOString().slice(0, 10);
+        markers.push({
+          time,
+          position: "belowBar",
+          color: "#00D26A",
+          shape: "arrowUp",
+          text: `매수 ${entry.quantity}주 @${Math.round(entry.price).toLocaleString()}`,
+        });
+      }
+
+      for (const exit of t.exits) {
+        const time = period.intraday
+          ? Math.floor(exit.timestamp / 1000)
+          : (exit.date ?? new Date(exit.timestamp).toISOString().slice(0, 10));
+        markers.push({
+          time,
+          position: "aboveBar",
+          color: "#FF3B30",
+          shape: "arrowDown",
+          text: `매도 ${exit.quantity}주 @${Math.round(exit.price).toLocaleString()}`,
+        });
       }
     }
-    exitEvents.sort((a, b) => a.date.localeCompare(b.date));
 
-    let cum = 0;
-    const equityData = exitEvents.map((e) => {
-      cum += e.pnl;
-      return { date: e.date, cumPnL: cum };
+    markers.sort((a: any, b: any) => {
+      if (typeof a.time === "number") return a.time - b.time;
+      return String(a.time).localeCompare(String(b.time));
     });
 
-    const monthMap: Record<string, number> = {};
-    for (const e of exitEvents) {
-      const ym = e.date.slice(0, 7);
-      monthMap[ym] = (monthMap[ym] ?? 0) + e.pnl;
-    }
-    const monthlyData = Object.entries(monthMap)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .slice(-12)
-      .map(([ym, pnl]) => ({ label: ym.slice(5), pnl }));
+    const avgPrice = totalQty > 0 ? totalCost / totalQty : 0;
+    return { markers, avgPrice };
+  }, [effectiveTicker, trades, accountFilter, period.intraday]);
 
-    let wins = 0, losses = 0, totalPnL = 0;
-    for (const t of filteredTrades) {
-      const r = calcTradeResult(t);
-      if (r.totalSold > 0) {
-        totalPnL += r.realizedPnL;
-        if (r.realizedPnL >= 0) wins++; else losses++;
-      }
-    }
-    const total = wins + losses;
-    const winRate = total > 0 ? (wins / total) * 100 : 0;
-
-    return { equityData, monthlyData, stats: { wins, losses, total, winRate, totalPnL } };
-  }, [filteredTrades]);
+  const chartHtml = useMemo(() => {
+    if (!chartData) return null;
+    return buildChartHtml(chartData.candles, markers, avgPrice, chartData.currency, period.intraday);
+  }, [chartData, markers, avgPrice, period.intraday]);
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: colors.background }]}
-      contentContainerStyle={{ paddingTop: topPadding + 16, paddingBottom: bottomPadding + 100, gap: 16 }}
-      showsVerticalScrollIndicator={false}
-    >
-      <Text style={[styles.title, { color: colors.text }]}>차트</Text>
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <View style={[styles.header, { paddingTop: topPadding + 16, borderBottomColor: colors.border }]}>
+        <Text style={[styles.title, { color: colors.text }]}>차트</Text>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
-        <Pressable
-          onPress={() => setAccountFilter(null)}
-          style={[styles.chip, { backgroundColor: accountFilter === null ? colors.primary : colors.card, borderColor: accountFilter === null ? colors.primary : colors.border }]}
-        >
-          <Text style={[styles.chipText, { color: accountFilter === null ? colors.primaryForeground : colors.mutedForeground }]}>전체 계좌</Text>
-        </Pressable>
-        {accounts.map((acc, idx) => {
-          const acColor = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
-          const isActive = accountFilter === acc.id;
-          return (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
+          <Pressable
+            onPress={() => { setAccountFilter(null); setSelectedTicker(null); }}
+            style={[styles.chip, { backgroundColor: accountFilter === null ? colors.primary : colors.card, borderColor: accountFilter === null ? colors.primary : colors.border }]}
+          >
+            <Text style={[styles.chipText, { color: accountFilter === null ? colors.primaryForeground : colors.mutedForeground }]}>전체</Text>
+          </Pressable>
+          {accounts.map((acc, idx) => {
+            const acColor = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
+            const isActive = accountFilter === acc.id;
+            return (
+              <Pressable
+                key={acc.id}
+                onPress={() => { setAccountFilter(isActive ? null : acc.id); setSelectedTicker(null); }}
+                style={[styles.chip, { backgroundColor: isActive ? acColor + "22" : colors.card, borderColor: isActive ? acColor : colors.border }]}
+              >
+                <View style={[styles.chipDot, { backgroundColor: acColor }]} />
+                <Text style={[styles.chipText, { color: isActive ? acColor : colors.mutedForeground }]}>{acc.name}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {tickers.length > 0 && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
+            {tickers.map(({ ticker, name }) => {
+              const isActive = effectiveTicker === ticker;
+              return (
+                <Pressable
+                  key={ticker}
+                  onPress={() => setSelectedTicker(ticker)}
+                  style={[styles.chip, { backgroundColor: isActive ? colors.primary + "22" : colors.card, borderColor: isActive ? colors.primary : colors.border }]}
+                >
+                  <Text style={[styles.tickerText, { color: isActive ? colors.primary : colors.text }]}>{ticker}</Text>
+                  {name ? <Text style={[styles.tickerName, { color: colors.mutedForeground }]}>{name}</Text> : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+
+        <View style={styles.periodRow}>
+          {PERIODS.map((p, i) => (
             <Pressable
-              key={acc.id}
-              onPress={() => setAccountFilter(isActive ? null : acc.id)}
-              style={[styles.chip, { backgroundColor: isActive ? acColor + "22" : colors.card, borderColor: isActive ? acColor : colors.border }]}
+              key={p.label}
+              onPress={() => setPeriodIdx(i)}
+              style={[styles.periodBtn, { backgroundColor: i === periodIdx ? colors.primary : colors.card, borderColor: i === periodIdx ? colors.primary : colors.border }]}
             >
-              <View style={[styles.chipDot, { backgroundColor: acColor }]} />
-              <Text style={[styles.chipText, { color: isActive ? acColor : colors.mutedForeground }]}>{acc.name}</Text>
+              <Text style={[styles.periodText, { color: i === periodIdx ? colors.primaryForeground : colors.mutedForeground }]}>{p.label}</Text>
             </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: colors.text }]}>거래 요약</Text>
-        </View>
-        <View style={styles.statsRow}>
-          <View style={styles.statItem}>
-            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>총 실현손익</Text>
-            <Text style={[styles.statValue, { color: stats.totalPnL >= 0 ? colors.profit : colors.loss }]}>
-              {stats.totalPnL >= 0 ? "+" : ""}{formatKRW(stats.totalPnL)}
-            </Text>
-          </View>
-          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.statItem}>
-            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>승률</Text>
-            <Text style={[styles.statValue, { color: stats.winRate >= 50 ? colors.profit : colors.loss }]}>
-              {stats.total > 0 ? `${stats.winRate.toFixed(1)}%` : "—"}
-            </Text>
-          </View>
-          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.statItem}>
-            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>종료 거래</Text>
-            <Text style={[styles.statValue, { color: colors.text }]}>
-              {stats.total}건
-            </Text>
-          </View>
-          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
-          <View style={styles.statItem}>
-            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>익절 / 손절</Text>
-            <Text style={[styles.statValue, { color: colors.text }]}>
-              <Text style={{ color: colors.profit }}>{stats.wins}</Text>
-              <Text style={{ color: colors.mutedForeground }}> / </Text>
-              <Text style={{ color: colors.loss }}>{stats.losses}</Text>
-            </Text>
-          </View>
+          ))}
         </View>
       </View>
 
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: colors.text }]}>누적 손익 곡선</Text>
-          {equityData.length > 0 && (
-            <Text style={[styles.cardSub, { color: stats.totalPnL >= 0 ? colors.profit : colors.loss }]}>
-              {stats.totalPnL >= 0 ? "+" : ""}{formatKRW(stats.totalPnL)}
-            </Text>
-          )}
-        </View>
-        <EquityCurveChart data={equityData} />
-      </View>
-
-      <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={styles.cardHeader}>
-          <Text style={[styles.cardTitle, { color: colors.text }]}>월별 손익</Text>
-          <Text style={[styles.cardSub, { color: colors.mutedForeground }]}>최근 12개월</Text>
-        </View>
-        {monthlyData.length === 0 ? (
-          <View style={styles.emptyChart}>
-            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-              거래를 기록하면 월별 손익이 표시됩니다
-            </Text>
+      <View style={styles.chartArea}>
+        {!effectiveTicker ? (
+          <View style={styles.empty}>
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>거래한 종목이 없습니다</Text>
+          </View>
+        ) : isLoading ? (
+          <View style={styles.empty}>
+            <ActivityIndicator color={colors.primary} size="large" />
+            <Text style={[styles.emptyText, { color: colors.mutedForeground, marginTop: 12 }]}>차트 불러오는 중...</Text>
+          </View>
+        ) : isError || !chartHtml ? (
+          <View style={styles.empty}>
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>차트 데이터를 불러올 수 없습니다</Text>
+            <Text style={[styles.emptySubText, { color: colors.mutedForeground }]}>Yahoo Finance에서 데이터를 가져옵니다</Text>
           </View>
         ) : (
-          <>
-            <MonthlyBarChart data={monthlyData} />
-            <View style={styles.monthList}>
-              {[...monthlyData].reverse().map((d, i) => (
-                <View key={i} style={[styles.monthRow, { borderBottomColor: colors.border }]}>
-                  <Text style={[styles.monthLabel, { color: colors.mutedForeground }]}>{d.label}월</Text>
-                  <Text style={[styles.monthPnL, { color: d.pnl >= 0 ? colors.profit : colors.loss }]}>
-                    {d.pnl >= 0 ? "+" : ""}{formatKRW(d.pnl)}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          </>
+          <WebView
+            source={{ html: chartHtml }}
+            style={styles.webview}
+            scrollEnabled={false}
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            showsHorizontalScrollIndicator={false}
+            originWhitelist={["*"]}
+            javaScriptEnabled
+            allowsInlineMediaPlayback
+          />
         )}
       </View>
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  title: { fontSize: 28, fontWeight: "700" as const, letterSpacing: -0.5, paddingHorizontal: 20 },
-  chipRow: { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingVertical: 2 },
-  chip: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 7 },
+  header: { paddingHorizontal: 20, gap: 10, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  title: { fontSize: 28, fontWeight: "700" as const, letterSpacing: -0.5 },
+  chipRow: { flexDirection: "row", gap: 8, paddingVertical: 2 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 20, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6 },
   chipDot: { width: 6, height: 6, borderRadius: 3 },
   chipText: { fontSize: 12, fontWeight: "600" as const },
-  card: { marginHorizontal: 20, borderRadius: 20, borderWidth: 1, padding: 16, gap: 12 },
-  cardHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  cardTitle: { fontSize: 16, fontWeight: "700" as const },
-  cardSub: { fontSize: 13, fontWeight: "600" as const },
-  statsRow: { flexDirection: "row", alignItems: "center" },
-  statItem: { flex: 1, alignItems: "center", gap: 4 },
-  statDivider: { width: 1, height: 36 },
-  statLabel: { fontSize: 10, fontWeight: "500" as const, textAlign: "center" },
-  statValue: { fontSize: 13, fontWeight: "700" as const, textAlign: "center" },
-  emptyChart: { height: 120, alignItems: "center", justifyContent: "center" },
-  emptyText: { fontSize: 13, textAlign: "center" },
-  monthList: { gap: 0, marginTop: 4 },
-  monthRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  monthLabel: { fontSize: 13 },
-  monthPnL: { fontSize: 13, fontWeight: "700" as const },
+  tickerText: { fontSize: 12, fontWeight: "700" as const },
+  tickerName: { fontSize: 10 },
+  periodRow: { flexDirection: "row", gap: 6 },
+  periodBtn: { flex: 1, alignItems: "center", paddingVertical: 7, borderRadius: 10, borderWidth: 1 },
+  periodText: { fontSize: 12, fontWeight: "600" as const },
+  chartArea: { flex: 1 },
+  webview: { flex: 1, backgroundColor: "#111113" },
+  empty: { flex: 1, alignItems: "center", justifyContent: "center", gap: 8 },
+  emptyText: { fontSize: 14 },
+  emptySubText: { fontSize: 12 },
 });
