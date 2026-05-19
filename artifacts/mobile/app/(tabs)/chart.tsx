@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import WebView from "react-native-webview";
+
+import ChartWebView from "@/components/ChartWebView";
 
 import { calcTradeResult, useTrades } from "@/context/TradesContext";
 import { useColors } from "@/hooks/useColors";
@@ -355,17 +356,7 @@ export default function ChartScreen() {
             </Pressable>
           </View>
         ) : (
-          <WebView
-            source={{ html: chartHtml }}
-            style={styles.webview}
-            scrollEnabled={false}
-            bounces={false}
-            showsVerticalScrollIndicator={false}
-            showsHorizontalScrollIndicator={false}
-            originWhitelist={["*"]}
-            javaScriptEnabled
-            allowsInlineMediaPlayback
-          />
+          <ChartWebView html={chartHtml} style={styles.webview} />
         )}
       </View>
     </View>
