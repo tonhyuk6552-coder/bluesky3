@@ -11,11 +11,13 @@ import { useColors } from "@/hooks/useColors";
 const ACCOUNT_COLORS = ["#00D26A", "#6699FF", "#FF9500", "#AF52DE"];
 
 const PERIODS = [
-  { label: "1일", interval: "5m", range: "1d", intraday: true },
-  { label: "1주", interval: "1h", range: "5d", intraday: true },
-  { label: "1월", interval: "1d", range: "1mo", intraday: false },
-  { label: "3월", interval: "1d", range: "3mo", intraday: false },
-  { label: "1년", interval: "1wk", range: "1y", intraday: false },
+  { label: "3분",   interval: "5m",  range: "1d",  intraday: true },
+  { label: "15분",  interval: "15m", range: "5d",  intraday: true },
+  { label: "30분",  interval: "30m", range: "5d",  intraday: true },
+  { label: "60분",  interval: "60m", range: "1mo", intraday: true },
+  { label: "240분", interval: "60m", range: "3mo", intraday: true },
+  { label: "1일",   interval: "1d",  range: "1y",  intraday: false },
+  { label: "1주",   interval: "1wk", range: "2y",  intraday: false },
 ];
 
 function getApiBase(): string {
@@ -242,8 +244,7 @@ export default function ChartScreen() {
           time,
           position: "belowBar",
           color: "#00D26A",
-          shape: "arrowUp",
-          text: `매수 ${entry.quantity}주 @${Math.round(entry.price).toLocaleString()}`,
+          shape: "circle",
         });
       }
 
@@ -255,8 +256,7 @@ export default function ChartScreen() {
           time,
           position: "aboveBar",
           color: "#FF3B30",
-          shape: "arrowDown",
-          text: `매도 ${exit.quantity}주 @${Math.round(exit.price).toLocaleString()}`,
+          shape: "circle",
         });
       }
     }
@@ -304,7 +304,7 @@ export default function ChartScreen() {
         </ScrollView>
 
         {tickers.length > 0 && (
-          <View style={styles.tickerWrap}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
             {tickers.map(({ ticker, name }) => {
               const isActive = effectiveTicker === ticker;
               return (
@@ -318,20 +318,23 @@ export default function ChartScreen() {
                 </Pressable>
               );
             })}
-          </View>
+          </ScrollView>
         )}
 
-        <View style={styles.periodRow}>
-          {PERIODS.map((p, i) => (
-            <Pressable
-              key={p.label}
-              onPress={() => setPeriodIdx(i)}
-              style={[styles.periodBtn, { backgroundColor: i === periodIdx ? colors.primary : colors.card, borderColor: i === periodIdx ? colors.primary : colors.border }]}
-            >
-              <Text style={[styles.periodText, { color: i === periodIdx ? colors.primaryForeground : colors.mutedForeground }]}>{p.label}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} keyboardShouldPersistTaps="handled">
+          {PERIODS.map((p, i) => {
+            const isActive = i === periodIdx;
+            return (
+              <Pressable
+                key={p.label}
+                onPress={() => setPeriodIdx(i)}
+                style={[styles.chip, { backgroundColor: isActive ? colors.primary : colors.card, borderColor: isActive ? colors.primary : colors.border }]}
+              >
+                <Text style={[styles.chipText, { color: isActive ? colors.primaryForeground : colors.mutedForeground }]}>{p.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       <View style={styles.chartArea}>
